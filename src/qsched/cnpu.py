@@ -11,12 +11,18 @@ class Cnpu:
     """CNPU delay model (A5). Latencies to and from the QNPU run in parallel for
     all programs; classical work needs one of the shared workers."""
 
-    def __init__(self, env: simpy.Environment, cfg: SimConfig):
+    def __init__(self, env: simpy.Environment, cfg: SimConfig, restart_rng: np.random.Generator):
         self.env = env
         self.cfg = cfg
+        self.restart_rng = restart_rng
         self.workers = simpy.Resource(env, capacity=cfg.cnpu_workers)
 
-    def work(self, rng: np.random.Generator, mean_ms: float):
+    def work(self, rng: np.random.Generator, mean_ms: float, new_iteration: bool = False):
+        # A16: an iteration that starts while no thread is working or queued
+        # is delayed first. The delay itself does not occupy a worker.
+        idle = self.workers.count == 0 and not self.workers.queue
+        if new_iteration and idle and self.cfg.idle_restart_ms > 0:
+            yield self.env.timeout(self.restart_rng.exponential(self.cfg.idle_restart_ms))
         with self.workers.request() as turn:
             yield turn
             yield self.env.timeout(self._work_time(rng, mean_ms))

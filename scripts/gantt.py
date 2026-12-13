@@ -8,7 +8,7 @@ import csv
 
 import matplotlib.pyplot as plt
 
-COLORS = {"local": "#4c9a5f", "client": "#e8912d", "network": "#3b6fb6"}
+COLORS = {"local": "#4c9a5f", "client": "#e8912d", "server": "#b0509e", "network": "#3b6fb6"}
 
 
 def load(path):

@@ -8,23 +8,26 @@ import simpy
 
 from qsched.cnpu import Cnpu
 from qsched.config import SimConfig
-from qsched.metrics import network_starts, utilization
+from qsched.metrics import summarize
 from qsched.model import Node, Record
 from qsched.schedulers import SCHEDULERS
-from qsched.workloads import scenario_a
+from qsched.workloads import start_programs
 
 
-def simulate(cfg: SimConfig, n_local: int = 1, n_client: int = 1) -> list[Record]:
-    """Run Scenario A until every program has finished. Returns the event log."""
+def simulate(
+    cfg: SimConfig, n_local: int = 1, n_client: int = 1, n_server: int = 0, multitasking: bool = True
+) -> list[Record]:
+    """Run the given programs until all have finished. Returns the event log."""
     env = simpy.Environment()
     # Separate streams per source, so a program sees the same delays under
     # every scheduler and for any number of other programs.
-    entangle_seed, local_seed, client_seed = np.random.SeedSequence(cfg.seed).spawn(3)
+    entangle_seed, program_seed, restart_seed = np.random.SeedSequence(cfg.seed).spawn(3)
     entangle_rng = np.random.default_rng(entangle_seed)
 
     node = Node(env, cfg, SCHEDULERS[cfg.scheduler](), lambda: entangle_rng.exponential(cfg.entanglement_mean_ms))
-    programs = scenario_a(env, node, Cnpu(env, cfg), cfg, local_seed.spawn(n_local), client_seed.spawn(n_client))
-    env.run(until=env.all_of(programs))
+    cnpu = Cnpu(env, cfg, np.random.default_rng(restart_seed))
+    counts = {"local": n_local, "client": n_client, "server": n_server}
+    env.run(until=env.all_of(start_programs(env, node, cnpu, cfg, counts, program_seed, multitasking)))
     return node.log
 
 
@@ -37,11 +40,17 @@ def write_log(log: list[Record], path: str):
 
 
 def main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(description="Run Scenario A once and print utilization.")
+    parser = argparse.ArgumentParser(
+        description="Run one simulation and print its metrics. Scenario A is local + client "
+        "programs on one qubit, Scenario B is local + server programs on several."
+    )
     parser.add_argument("--local", type=int, default=1, help="number of local (LGT-like) programs")
     parser.add_argument("--client", type=int, default=1, help="number of client (DQC-client-like) programs")
+    parser.add_argument("--server", type=int, default=0, help="number of server (DQC-server-like) programs")
+    parser.add_argument("--qubits", type=int, default=SimConfig.qubits)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--scheduler", default="baseline", choices=sorted(SCHEDULERS))
+    parser.add_argument("--no-multitasking", action="store_true", help="run the programs one after another")
     parser.add_argument("--late-start", default="use_rest", choices=["use_rest", "skip"])
     parser.add_argument("--entanglement-mean", type=float, default=SimConfig.entanglement_mean_ms, help="ms")
     parser.add_argument("--log", help="write the event log to this CSV file")
@@ -50,20 +59,18 @@ def main(argv: list[str] | None = None):
     cfg = SimConfig(
         seed=args.seed,
         scheduler=args.scheduler,
+        qubits=args.qubits,
         late_start=args.late_start,
         entanglement_mean_ms=args.entanglement_mean,
     )
-    log = simulate(cfg, args.local, args.client)
+    log = simulate(cfg, args.local, args.client, args.server, not args.no_multitasking)
     if args.log:
         write_log(log, args.log)
 
-    windows = [r for r in log if r.kind == "entangle"]
-    starts = network_starts(log)
-    print(f"programs         {args.local} local + {args.client} client, scheduler {cfg.scheduler}, seed {cfg.seed}")
-    print(f"simulated time   {max(r.end_ms for r in log):.1f} ms")
-    print(f"utilization      {utilization(log):.3f}")
-    print(f"entanglement     {sum(r.success for r in windows)} successes in {len(windows)} windows")
-    print(f"late net starts  {starts['late']} of {starts['activations']}, mean delay {starts['mean_late_ms']:.2f} ms")
+    print(f"programs  {args.local} local + {args.client} client + {args.server} server")
+    print(f"scheduler {cfg.scheduler}, seed {cfg.seed}, {cfg.qubits} qubit(s)")
+    for name, value in summarize(log, cfg.live_budget_ms).items():
+        print(f"{name:24s}{value:10.3f}")
 
 
 if __name__ == "__main__":

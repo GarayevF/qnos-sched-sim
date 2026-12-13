@@ -87,7 +87,7 @@ Other statistics from the same experiment [TEXT, Methods]:
 - When a DQC process goes into waiting, the scheduler runs another process 56% of the time for N = 1, 81% for N = 2, 99% for N > 2.
 - Average number of consecutive LGT subroutines between DQC subroutines: 0.83 for N = 1, rising to 1.65 for N = 5.
 
-These two statistics are not used for calibration. They are kept as an independent check in Milestone 2.
+These two statistics are not used for calibration. They are kept as an independent check ([calibration.md](calibration.md)).
 
 ## Not in the main text
 

@@ -20,18 +20,19 @@ class ProcState(Enum):
 @dataclass
 class Subroutine:
     """A quantum block. With `entangle`, it starts with an entanglement request
-    and `duration_ms` is the local part that runs after the qubit is delivered."""
+    and `duration_ms` is the local part that runs after the qubit is delivered.
+    With `keep_qubit`, that qubit stays alive after the block for a later one."""
 
     duration_ms: float
     entangle: bool = False
-    qubits: int = 1
+    keep_qubit: bool = False
     requested: bool = False
     done: simpy.Event | None = None
 
     @property
-    def qubits_needed(self) -> int:
-        # An entangling block works on the qubit the network process hands over.
-        return 0 if self.entangle else self.qubits
+    def is_request(self) -> bool:
+        """True while the block's first dispatch, which only issues the request, is still due."""
+        return self.entangle and not self.requested
 
 
 class UserProcess:
@@ -40,7 +41,7 @@ class UserProcess:
         self.state = ProcState.IDLE
         self.subroutine: Subroutine | None = None
         self.ready_since = 0.0
-        self.holds_entangled_qubit = False
+        self.qubit_since: float | None = None  # delivery time of the entangled qubit it holds
 
 
 class NetworkProcess:
@@ -70,6 +71,8 @@ class Record:
     kind: str  # block, request, entangle or bin_skipped
     bin_start_ms: float | None = None
     success: bool | None = None
+    ready_ms: float | None = None  # blocks: when the process became ready
+    live_ms: float | None = None  # blocks that release an entangled qubit: how long it lived
 
 
 class Node:
@@ -109,7 +112,22 @@ class Node:
         return [p for p in self.processes if p.state is ProcState.READY]
 
     def can_run(self, proc: UserProcess) -> bool:
-        return proc.subroutine.qubits_needed <= self.free_qubits
+        return not self._needs_free_qubit(proc) or self.free_qubits > 0
+
+    def deadline(self, proc: UserProcess) -> float | None:
+        """When the qubit held by `proc` runs out of its live budget (A9)."""
+        if proc.qubit_since is None:
+            return None
+        return proc.qubit_since + self.cfg.live_budget_ms
+
+    @property
+    def next_bin_ms(self) -> float:
+        return self.network.latest_bin_ms + self.cfg.time_bin_ms
+
+    def _needs_free_qubit(self, proc: UserProcess) -> bool:
+        # An entangling block gets its qubit from the network process, and a
+        # process that holds one works on that.
+        return proc.qubit_since is None and not proc.subroutine.entangle
 
     def _make_ready(self, proc: UserProcess):
         proc.state = ProcState.READY
@@ -140,7 +158,7 @@ class Node:
     def _run_user(self, proc: UserProcess):
         sub = proc.subroutine
         start = self.env.now
-        if sub.entangle and not sub.requested:
+        if sub.is_request:
             sub.requested = True
             proc.state = ProcState.WAITING
             self.network.requests.append(proc)
@@ -148,13 +166,20 @@ class Node:
             return
 
         proc.state = ProcState.RUNNING
-        self.free_qubits -= sub.qubits_needed
+        borrows_qubit = self._needs_free_qubit(proc)
+        if borrows_qubit:
+            self.free_qubits -= 1
         yield self.env.timeout(sub.duration_ms)
-        self.free_qubits += sub.qubits_needed
-        if proc.holds_entangled_qubit:
+        live_ms = None
+        if borrows_qubit:
             self.free_qubits += 1
-            proc.holds_entangled_qubit = False
-        self.log.append(Record(start, self.env.now, proc.name, "block"))
+        elif not sub.keep_qubit:
+            live_ms = self.env.now - proc.qubit_since
+            proc.qubit_since = None
+            self.free_qubits += 1
+        self.log.append(
+            Record(start, self.env.now, proc.name, "block", ready_ms=proc.ready_since, live_ms=live_ms)
+        )
         proc.state = ProcState.IDLE
         proc.subroutine = None
         sub.done.succeed()
@@ -177,7 +202,7 @@ class Node:
             if success:
                 net.requests.popleft()
                 self.free_qubits -= 1
-                requester.holds_entangled_qubit = True
+                requester.qubit_since = self.env.now
                 self._make_ready(requester)
             self.log.append(Record(start, end, net.name, "entangle", bin_start, success))
 

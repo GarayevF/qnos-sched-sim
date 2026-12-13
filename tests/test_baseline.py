@@ -8,13 +8,14 @@ from qsched.config import SimConfig
 from qsched.metrics import network_starts, utilization
 from qsched.model import Node, Subroutine
 from qsched.run import simulate
-from qsched.schedulers import BaselineScheduler
+from qsched.schedulers import SCHEDULERS
 
 
 def make_node(entanglement_ms=(1.0,), **cfg):
     env = simpy.Environment()
     times = iter(entanglement_ms)
-    node = Node(env, SimConfig(**cfg), BaselineScheduler(), lambda: next(times))
+    config = SimConfig(**cfg)
+    node = Node(env, config, SCHEDULERS[config.scheduler](), lambda: next(times))
     return env, node
 
 
@@ -143,3 +144,12 @@ def test_scenario_a_runs_every_iteration():
 
 def test_same_seed_gives_same_log():
     assert simulate(SimConfig(seed=3)) == simulate(SimConfig(seed=3))
+
+
+def test_without_multitasking_programs_do_not_interleave():
+    log = simulate(SimConfig(seed=5), n_local=1, n_client=1, multitasking=False)
+
+    blocks = [r for r in log if r.kind == "block"]
+    last_local = max(r.end_ms for r in blocks if r.process == "local0")
+    first_client = min(r.start_ms for r in blocks if r.process == "client0")
+    assert last_local < first_client
