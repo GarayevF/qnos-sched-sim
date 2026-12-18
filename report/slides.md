@@ -103,3 +103,7 @@ Main lesson: the classical side decides whether scheduling on the quantum side m
 - Coherence-aware scheduling on the CNPU side
 - EDF variant that puts already-missed qubits last
 - Two nodes, with both schedulers simulated
+
+# Backup: one run, baseline and hybrid
+
+![](../results/demo_run.png)
